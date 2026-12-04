@@ -1,0 +1,174 @@
+/* Cut your own clip: a wide dialog over the gallery */
+.cg-mcp-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--cg-space-4);
+  background: rgba(27, 67, 51, 0.32);
+}
+
+.cg-mcp-dialog {
+  width: min(860px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cg-space-3);
+  padding: var(--cg-space-5);
+  background: var(--cg-bg-surface);
+  border: 1px solid var(--cg-border-default);
+  border-radius: var(--cg-radius-xl);
+  box-shadow: var(--cg-shadow-lg);
+}
+
+.cg-mcp-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--cg-space-4);
+}
+
+.cg-mcp-stage {
+  display: flex;
+  justify-content: center;
+  background: var(--cg-bg-stage);
+  border-radius: var(--cg-radius-lg);
+  overflow: hidden;
+}
+
+.cg-mcp-video {
+  width: 100%;
+  max-height: 44vh;
+  display: block;
+  cursor: pointer;
+  background: #000;
+}
+
+.cg-mcp-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cg-space-2);
+}
+
+.cg-mcp-play {
+  min-width: 56px;
+}
+
+.cg-mcp-clock {
+  font-family: var(--cg-font-mono);
+  font-size: var(--cg-text-sm);
+  color: var(--cg-text-secondary);
+  min-width: 120px;
+}
+
+/* the whole video as a bar: the chosen part, the playhead and two grips */
+.cg-mcp-bar {
+  position: relative;
+  height: 36px;
+  margin: 0 8px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.cg-mcp-bar-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12px;
+  height: 12px;
+  border-radius: var(--cg-radius-full);
+  background: var(--cg-bg-inset);
+  border: 1px solid var(--cg-border-subtle);
+}
+
+.cg-mcp-bar-sel {
+  position: absolute;
+  top: 12px;
+  height: 12px;
+  background: var(--cg-accent);
+  opacity: 0.85;
+}
+
+.cg-mcp-bar-now {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--cg-playhead);
+  pointer-events: none;
+}
+
+.cg-mcp-handle {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 14px;
+  margin-left: -7px;
+  border-radius: var(--cg-radius-sm);
+  background: var(--cg-bg-surface);
+  border: 2px solid var(--cg-accent);
+  box-shadow: var(--cg-shadow-sm);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.cg-mcp-handle:hover,
+.cg-mcp-handle:focus-visible {
+  background: var(--cg-accent-muted);
+  outline: none;
+}
+
+.cg-mcp-marks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cg-space-3);
+  flex-wrap: wrap;
+}
+
+.cg-mcp-marks--center {
+  justify-content: center;
+}
+
+.cg-mcp-readout {
+  display: flex;
+  gap: var(--cg-space-4);
+  font-size: var(--cg-text-sm);
+  color: var(--cg-text-secondary);
+}
+
+.cg-mcp-readout strong {
+  font-family: var(--cg-font-mono);
+  color: var(--cg-text-primary);
+}
+
+.cg-mcp-options {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--cg-space-5);
+  flex-wrap: wrap;
+}
+
+.cg-mcp-title {
+  flex: 1;
+  min-width: 200px;
+}
+
+.cg-mcp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cg-space-3);
+  flex-wrap: wrap;
+  padding-top: var(--cg-space-3);
+  border-top: 1px solid var(--cg-border-subtle);
+}
+
+.cg-mcp-foot-buttons {
+  display: flex;
+  gap: var(--cg-space-2);
+}

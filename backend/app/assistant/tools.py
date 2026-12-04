@@ -52,7 +52,7 @@ TOOLS = {
 }
 
 ORDER = ["get_more_views", "channel_audit", "create_thumbnail", "write_copy", "video_ideas", "make_clips",
-         "find_broll", "ai_voiceover", "compose_video"]
+         "find_broll", "ai_voiceover"]       # compose_video (photos) is not shown: not part of CocoGenie
 
 
 def get(name: str) -> dict | None:

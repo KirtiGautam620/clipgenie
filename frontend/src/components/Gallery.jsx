@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getJSON } from '../api.js';
 import GalleryClipCard from './GalleryClipCard.jsx';
 import VideoPreviewModal from './VideoPreviewModal.jsx';
+import ManualClipPicker from './ManualClipPicker.jsx';
 import Icon from './Icon.jsx';
 import { Panda } from './Botanicals.jsx';
 import './Gallery.css';
@@ -152,9 +153,10 @@ function RegenerateDrawer({ jobId, onClose, onStarted }) {
 }
 
 export default function Gallery({
-  jobId, clips, result, onClipUpdated, onEdit, onExport, onNewVideo, onRegenerated,
+  jobId, clips, result, onClipUpdated, onEdit, onExport, onNewVideo, onRegenerated, onClipAdded,
 }) {
   const [showRegen, setShowRegen] = useState(false);
+  const [showManual, setShowManual] = useState(false);
   const [previewing, setPreviewing] = useState(null);
   const hasNote = result?.note && result.note !== 'ok';
   // Where the videos came from, in plain words. The rights declaration itself is never shown here:
@@ -175,6 +177,13 @@ export default function Gallery({
           <p className="cg-vg-subtitle">All your creations, ready to edit and export.</p>
         </div>
         <div className="cg-vg-actions">
+          {jobId && onClipAdded && (
+            <button type="button" className="cg-btn cg-btn--secondary" onClick={() => setShowManual(true)}
+              title="Mark a part of your video yourself and make it a clip">
+              <span aria-hidden="true">✂</span>
+              <span>Cut my own clip</span>
+            </button>
+          )}
           <button type="button" className="cg-btn cg-btn--secondary" onClick={() => setShowRegen(true)}>
             <Icon name="refresh" size={14} />
             <span>Regenerate</span>
@@ -193,11 +202,16 @@ export default function Gallery({
           <Panda width={96} pose="sleeping" />
           <h2 className="cg-heading-sm">No videos were found</h2>
           <p className="cg-text-sm cg-text-secondary">
-            Try regenerating with a shorter minimum length, or create a new video.
+            Try regenerating with a shorter minimum length, cut a part yourself, or create a new video.
           </p>
           <button type="button" className="cg-btn cg-btn--secondary cg-btn--sm" onClick={() => setShowRegen(true)}>
             Regenerate
           </button>
+          {jobId && onClipAdded && (
+            <button type="button" className="cg-btn cg-btn--secondary cg-btn--sm" onClick={() => setShowManual(true)}>
+              ✂ Cut my own clip
+            </button>
+          )}
         </div>
       ) : (
         <div className="cg-vg-grid">
@@ -224,6 +238,14 @@ export default function Gallery({
           clip={previewing}
           onClose={() => setPreviewing(null)}
           onEdit={(c) => { setPreviewing(null); onEdit(c); }}
+        />
+      )}
+
+      {showManual && (
+        <ManualClipPicker
+          jobId={jobId}
+          onClose={() => setShowManual(false)}
+          onCreated={(clip) => { setShowManual(false); onClipAdded(clip); }}
         />
       )}
 

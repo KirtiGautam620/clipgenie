@@ -5,7 +5,7 @@ import { isCut, outputLength, sourceToOut } from '../studioTracks.js';
 const round1 = (n) => Math.round(n * 10) / 10;
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}.${Math.floor((t % 1) * 10)}`;
 
-const MODE_LABELS = { auto: 'Auto Edit', assist: 'AI + Manual', custom: 'Custom Style' };
+const MODE_LABELS = { auto: 'Auto Edit', assist: 'AI + Manual', custom: 'Custom Style', manual: 'Your own cut' };
 
 // "AI edit": what CocoGenie decided for this video, and a way to change or undo each decision.
 // Nothing here is a separate editor: every button changes the video's manifest on the server and the

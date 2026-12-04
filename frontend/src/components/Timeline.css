@@ -358,6 +358,60 @@
   white-space: nowrap;
 }
 
+/* ── Cutting by hand: edge grips, split marks, the chosen piece ─────── */
+.cg-timeline-cut-tools {
+  display: flex;
+  gap: 2px;
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--cg-border-subtle);
+}
+
+.cg-timeline-lane--cuttable {
+  cursor: pointer;
+}
+
+.cg-timeline-edge-handle {
+  width: 8px;
+  background: var(--cg-accent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+  z-index: 6;
+}
+
+.cg-timeline-edge-handle:hover {
+  background: var(--cg-accent);
+  filter: brightness(1.2);
+}
+
+.cg-timeline-trim-ghost {
+  border-color: var(--cg-error, #b42318);
+  color: var(--cg-error, #b42318);
+  background: repeating-linear-gradient(45deg, rgba(180, 35, 24, 0.12) 0 6px, rgba(255, 255, 255, 0.5) 6px 12px);
+  z-index: 5;
+}
+
+.cg-timeline-split {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--cg-text-primary, #1d2a22);
+  z-index: 5;
+  pointer-events: none;
+}
+
+.cg-timeline-selected {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border: 2px solid var(--cg-accent);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.25);
+  z-index: 5;
+  pointer-events: none;
+}
+
 /* The hook's end: the same grip as the video's end, a little further in */
 .cg-timeline-resize-handle {
   top: 2px;

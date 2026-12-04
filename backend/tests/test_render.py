@@ -282,11 +282,12 @@ def test_the_trimmed_picture_matches_the_same_part_of_the_source(client, folders
 
 
 @pytest.mark.parametrize("span, message", [
-    ({"start": 0.0, "end": 2.9}, "shortened"),
-    ({"start": -0.2 + 0.2, "end": 2.6 + 0.5}, "shortened"),
+    ({"start": 0.0, "end": 2.9}, "past the end"),          # the source video is only 2.6 s long
+    ({"start": -0.2 + 0.2, "end": 2.6 + 0.5}, "past the end"),
     ({"start": 1.0, "end": 1.4}, "at least"),
 ])
-def test_trim_can_only_shorten_and_never_below_a_second(client, folders, span, message):
+def test_trim_stays_inside_the_source_and_never_below_a_second(client, folders, span, message):
+    # (growing a trimmed clip back out is allowed: see test_manual_trim.py)
     job, folder = make_job(folders[0], clip_entry())
     before = (folder / "clips.json").read_text()
     r = put(client, job, lambda d: d.update(clip=span))

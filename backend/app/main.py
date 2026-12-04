@@ -8,13 +8,13 @@ from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, R
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from app import captions, captionstyles, guard, jobs, manifest, music, photoedit, photovideo, projects, rights, styles, textmode, ytdl
+from app import captions, captionstyles, cuts, guard, jobs, manifest, music, photoedit, photovideo, projects, rights, styles, textmode, ytdl
 from app.llm import OLLAMA_MODEL
 from app.storyboard.api import router as storyboard_router
 from app.assistant.api import api as assistant_api
 from app.assistant import workflows as assistant_workflows
 from app.content.api import api as content_api
-from app.pipeline import (Busy, DEFAULTS, apply_manifest, apply_style, reset_to_ai, run_clips_only, run_pipeline, set_clip_captions, set_clip_effects, set_clip_extend, set_clip_hook, set_clip_music,
+from app.pipeline import (Busy, DEFAULTS, add_manual_clip, apply_manifest, apply_style, reset_to_ai, run_clips_only, run_pipeline, set_clip_captions, set_clip_effects, set_clip_extend, set_clip_hook, set_clip_music,
                           set_clip_text)
 
 
@@ -219,6 +219,43 @@ def remake_clips(job_id: str, background: BackgroundTasks,
     return {"started": True}
 
 
+class ManualClipIn(BaseModel):
+    start: float = Field(..., ge=0)       # seconds in the original video
+    end: float = Field(..., gt=0)
+    remove_pauses: bool = False           # tighten long pauses inside the chosen part
+    title: str | None = Field(None, max_length=80)
+
+
+@app.post("/api/jobs/{job_id}/clips/manual")
+def make_manual_clip(job_id: str, body: ManualClipIn):
+    """Make one new clip from a part of the original video that the user marked themselves.
+    It is added to the project's clips; the others stay as they are."""
+    if jobs.get_status(job_id) is None:
+        raise HTTPException(404, "Unknown job")
+    if body.end <= body.start:
+        raise HTTPException(400, "The end must be after the start.")
+    _check_room()
+    try:
+        return rights.enrich(job_id, add_manual_clip(job_id, body.start, body.end, body.remove_pauses, body.title))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Busy as e:
+        raise HTTPException(409, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+
+
+@app.get("/api/jobs/{job_id}/source.mp4")
+def source_video(job_id: str):
+    """The original video, for marking a part of it by hand (the page can seek in it)."""
+    if jobs.get_status(job_id) is None:
+        raise HTTPException(404, "Unknown job")
+    path = jobs.job_dir(job_id) / "source.mp4"
+    if not path.exists():
+        raise HTTPException(404, "The original video is no longer on this computer")
+    return FileResponse(path, media_type="video/mp4")
+
+
 # ------------------------------------------------------------------ clips
 
 def _clips(job_id: str) -> dict:
@@ -393,6 +430,10 @@ def get_clip_manifest(job_id: str, clip_id: int):
     m = manifest.current(jobs.job_dir(job_id), clip)
     if textmode.is_untrusted(clip):
         m["text"]["captions"] = None
+    try:                    # how far a trimmed edge can be dragged back out (not part of the manifest itself)
+        m["source_seconds"] = round(cuts.probe_duration(jobs.job_dir(job_id) / "source.mp4"), 2)
+    except Exception:
+        m["source_seconds"] = None
     return m
 
 

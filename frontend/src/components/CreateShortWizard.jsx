@@ -133,10 +133,6 @@ export default function CreateShortWizard({ busy, onSubmit, onCancel, initialSou
               >
                 YouTube link
               </button>
-              <button type="button" className="cg-tab cg-tab--soon" disabled
-                title="Photos to video is not available yet">
-                Photos · soon
-              </button>
             </div>
 
             {source === 'file' ? (

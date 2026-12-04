@@ -5,7 +5,7 @@ import CaptionsStylePanel from './CaptionsStylePanel.jsx';
 import SongPartPicker from './SongPartPicker.jsx';
 import ExportStudioModal from './ExportStudioModal.jsx';
 import { getJSON } from '../api.js';
-import { buildTracks, FRAMING_LABELS, keptSeconds, outputLength, outToSource, isCut, cutSegments, removedGaps, restoreGap, movePart } from '../studioTracks.js';
+import { buildTracks, FRAMING_LABELS, keptSeconds, outputLength, outToSource, isCut, cutSegments, removedGaps, restoreGap, movePart, speedOf } from '../studioTracks.js';
 import './StudioEditor.css';
 
 // Everything in this screen does what it says: what is shown comes from the clip's own data, and
@@ -395,8 +395,8 @@ function EffectsPanel({ jobId, clip, man, onApplied, onScrub }) {
       </label>
       <p className="cg-text-xs cg-text-muted">
         {trimmed ? `Keeps ${kept}s of ${round1(length)}s. ` : `Whole video: ${round1(length)}s. `}
-        Trimming only shortens a video and cannot be undone here: to get the full length back, make the
-        videos again with Regenerate.{isCut(man) ? ' Long pauses were already shortened in this video.' : ''}
+        To bring trimmed footage back, drag the video's edges outward on the timeline.
+        {isCut(man) ? ' Long pauses were already shortened in this video.' : ''}
       </p>
 
       {fadesToLong && <p className="cg-text-xs cg-text-error">The two fades are longer than the video you are keeping.</p>}
@@ -579,15 +579,63 @@ export default function StudioEditor({
     if (onClipUpdated) onClipUpdated(updated);
   };
 
-  // Make the clip longer from the timeline (drag the end of the video). The footage after it is used.
-  async function extendClip(seconds) {
-    const updated = await getJSON(`/api/jobs/${jobId}/clips/${clip.id}/extend`, {
-      method: 'POST',
+  // ── Cutting by hand on the timeline ─────────────────────────────────────────────────────────
+  // Every cut sends the clip's manifest with a new range (trim) or new kept parts (a piece removed);
+  // the server remakes the video. The range before each cut is kept here so Undo can send it back.
+  const [undoStack, setUndoStack] = useState([]);       // [{ clip, segments }] before each timeline cut
+  const r2 = (n) => Math.round(n * 100) / 100;
+
+  async function sendCut(range, segments) {
+    const doc = JSON.parse(JSON.stringify(man));
+    delete doc.source_seconds;                          // not part of the manifest itself
+    doc.clip = range;
+    doc.segments = segments;
+    const updated = await getJSON(`/api/jobs/${jobId}/clips/${clip.id}/manifest`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seconds }),
+      body: JSON.stringify(doc),
     });
     applied(updated);
   }
+
+  async function cutWithUndo(range, segments) {
+    const before = { clip: { ...man.clip }, segments: man.segments.map((s) => ({ ...s })) };
+    await sendCut(range, segments);
+    setUndoStack((stack) => [...stack.slice(-9), before]);
+  }
+
+  // Move the start and/or end of the video by `start` / `end` finished-video seconds
+  // (positive = later). Inward trims; outward brings back footage of the original video.
+  async function trimClip({ start = 0, end = 0 }) {
+    const sp = speedOf(man);
+    const len = outputLength(man);
+    const from = start > 0 ? outToSource(man, start) : man.clip.start + start * sp;
+    const to = end < 0 ? outToSource(man, len + end) : man.clip.end + end * sp;
+    await cutWithUndo({ start: r2(Math.max(0, from)), end: r2(to) }, man.segments);
+  }
+
+  // Remove the finished-video stretch [from, to]. At an edge this is simply a trim.
+  async function cutOutPart(from, to) {
+    const len = outputLength(man);
+    if (from <= 0.01) return trimClip({ start: to });
+    if (to >= len - 0.01) return trimClip({ end: -(len - from) });
+    return cutWithUndo({ ...man.clip }, cutSegments(man, from, to));
+  }
+
+  async function undoCut() {
+    const last = undoStack[undoStack.length - 1];
+    if (!last) return;
+    await sendCut(last.clip, last.segments);
+    setUndoStack((stack) => stack.slice(0, -1));
+  }
+
+  // how far each edge can be dragged out (finished-video seconds), or why cutting is off
+  const partsMoved = man ? man.segments.some((p, i) => i > 0 && p.start < man.segments[i - 1].end - 0.001) : false;
+  const trimLimits = !man ? { enabled: false, reason: '' }
+    : partsMoved ? { enabled: false, reason: 'Parts of this video were moved: cut it in the Picture tab' }
+    : { enabled: true,
+        growStart: man.clip.start / speedOf(man),
+        growEnd: man.source_seconds ? Math.max(0, man.source_seconds - man.clip.end) / speedOf(man) : 0 };
 
   // Change how long the hook stays, from the timeline. Same text and look; only the length changes.
   async function resizeHook(seconds) {
@@ -796,8 +844,12 @@ export default function StudioEditor({
         isPlaying={isPlaying}
         onTogglePlay={handleTogglePlay}
         onEditCaption={editCaption}
-        onExtend={extendClip}
         onResizeHook={resizeHook}
+        trim={trimLimits}
+        onTrim={trimClip}
+        onCutOut={cutOutPart}
+        onUndo={undoCut}
+        canUndo={undoStack.length > 0}
       />
 
       {showExportModal && (

@@ -41,7 +41,8 @@ export default function GalleryClipCard({ jobId, clip, source, onPreview, onEdit
       : { label: checks.status === 'problems' ? 'Needs a look' : `${checks.issues.length} note${checks.issues.length === 1 ? '' : 's'}`,
           className: checks.status === 'problems' ? 'cg-vc-tag--attention' : '',
           title: checks.issues.map((i) => i.message).join('\n') };
-  const editTag = clip.edit?.mode === 'custom' ? clip.edit.style_name : clip.edit?.mode === 'assist' ? 'AI + Manual' : null;
+  const editTag = clip.edit?.mode === 'custom' ? clip.edit.style_name : clip.edit?.mode === 'assist' ? 'AI + Manual'
+    : clip.edit?.mode === 'manual' ? 'Your own cut' : null;
   const tags = [];
   if (clip.mood && clip.mood !== 'other') tags.push(clip.mood);
   if (TEXT_TAGS[clip.text?.mode]) tags.push(TEXT_TAGS[clip.text.mode]);

@@ -416,6 +416,7 @@ def apply_manifest(job_id: str, clip_id: int, document: dict) -> dict:
     Text is not changed here: captions and headlines have their own tools, which keep the rule
     that the user previews and approves text and that untrusted speech is never turned into captions."""
     new = manifest.validate(document)
+    folder = jobs.job_dir(job_id)
 
     def change(clip, m):
         if new["text"] != m["text"]:
@@ -424,17 +425,72 @@ def apply_manifest(job_id: str, clip_id: int, document: dict) -> dict:
         if wanted and music.get_track(wanted["track_id"]) is None:
             raise KeyError("Unknown music track")
         before, after = m["clip"], new["clip"]
+        segments = copy.deepcopy(new["segments"])
         if after != before:
-            tol = 1e-6
-            if after["start"] < before["start"] - tol or after["end"] > before["end"] + tol:
-                raise ValueError("A video can only be shortened for now: choose a start and end "
-                                 "inside its current length.")
-            if m["text"]["captions"] is not None:      # captions follow the new start
-                m["text"]["captions"] = manifest.trim_captions(
+            grows = after["start"] < before["start"] - GROW_TOL or after["end"] > before["end"] + GROW_TOL
+            if grows:                                  # an earlier trim is (partly) undone: footage comes back
+                if after["end"] > cuts.probe_duration(folder / "source.mp4") + 0.05:
+                    raise ValueError("The end is past the end of the original video.")
+                segments = _grow_segments(segments, before, after)
+            if m["text"]["captions"] is not None:      # captions follow the new start and end
+                caps = manifest.trim_captions(
                     m["text"]["captions"], after["start"] - before["start"], after["end"] - after["start"])
-        for key in ("clip", "segments", "framing", "effects", "fades", "transitions", "transition", "speed", "audio"):
+                if grows:
+                    caps["words"] = _words_for_grown_edges(folder, caps, before, after)
+                m["text"]["captions"] = caps
+        for key in ("clip", "framing", "effects", "fades", "transitions", "transition", "speed", "audio"):
             m[key] = copy.deepcopy(new[key])
+        m["segments"] = segments
     return _apply(job_id, clip_id, change)
+
+
+GROW_TOL = 0.01      # seconds: a start or end moved by less than this did not move
+
+
+def _grow_segments(segments: list[dict], before: dict, after: dict) -> list[dict]:
+    """The clip's range grew from `before` to `after`: the kept part that touched the old start (or
+    end) now reaches the new one. If no part touched it (that edge was cut out), the new footage is
+    added as a part of its own, played first (or last). Parts that already reach the new edge (an
+    undo sends the parts it had before) are left as they are."""
+    segs = [dict(s) for s in segments]
+    if after["start"] < before["start"] - GROW_TOL:
+        first = min(segs, key=lambda s: s["start"])
+        if first["start"] <= after["start"] + GROW_TOL:
+            pass
+        elif abs(first["start"] - before["start"]) <= 0.05:
+            first["start"] = after["start"]
+        else:
+            segs.insert(0, {"start": after["start"], "end": before["start"]})
+    if after["end"] > before["end"] + GROW_TOL:
+        last = max(segs, key=lambda s: s["end"])
+        if last["end"] >= after["end"] - GROW_TOL:
+            pass
+        elif abs(last["end"] - before["end"]) <= 0.05:
+            last["end"] = after["end"]
+        else:
+            segs.append({"start": before["end"], "end": after["end"]})
+    return segs
+
+
+def _words_for_grown_edges(folder, caps: dict, before: dict, after: dict) -> list[dict]:
+    """Caption words (times from the clip's new start) with the words said in the footage that came
+    back added, written in the captions' own script. Words already there are kept as they are, so
+    words the user corrected stay corrected."""
+    transcript = folder / "transcript.json"
+    if not transcript.exists():
+        return caps["words"]
+    words = [w for seg in json.loads(transcript.read_text())["segments"] for w in seg["words"]]
+    script = caps["style"].get("script", "original")
+    # every word of the new range that reaches outside the old one (a word an earlier trim cut in
+    # half comes back whole); words wholly inside the old range are already in the captions
+    lo_old, hi_old = before["start"] - after["start"], before["end"] - after["start"]
+    added = [w for w in words_in_clip(words, after["start"], after["end"])
+             if w["start"] < lo_old - 0.02 or w["end"] > hi_old + 0.02]
+    added = hinglish.convert_words(added, script)
+    kept = caps["words"]
+    fresh = [w for w in added if not any(abs(w["start"] - k["start"]) < 0.05 for k in kept)]
+    return sorted(kept + [{**w, "start": round(w["start"], 3), "end": round(w["end"], 3)} for w in fresh],
+                  key=lambda w: w["start"])
 
 
 def run_pipeline(job_id: str, language: str | None, settings: dict, url: str | None = None) -> None:
@@ -502,69 +558,147 @@ def _make_clips(job_id: str, settings: dict) -> None:
     for old in [*folder.glob("clip_*.mp4"), *folder.glob("clip_*.manifest.json")]:   # clips of an earlier run
         old.unlink()
     (folder / "checklist.json").unlink(missing_ok=True)   # old confirmations no longer apply
-    words = [w for seg in segments for w in seg["words"]]
-    silences, envelope, media_end = _pauses(folder)
-    # the editing style: Auto Edit and AI + Manual use "Natural" (what Auto Edit always did);
-    # Custom Style uses the style the user chose. A style only adds choices; it is not another engine.
+    cfg = _edit_config(s)
+
+    # 1. PLAN: every decision that needs no rendering, written down and checked first
+    ctx = _plan_context(folder, transcript, cfg)
+    planned = [plan.plan_clip(n, p, ctx) for n, p in enumerate(picks, start=1)]
+    hook_note = "ok"
+    if cfg["wants_hook"] and s["use_ai"] and note == "ok":       # the model answered before: ask it for hooks
+        with jobs.timed(job_id, "suggest_hooks", clips=len(planned)):
+            hook_note = plan.suggest_hooks(planned, segments)
+    the_plan = plan.build(job_id, planned, {**s, "style_id": cfg["edit_style"]["id"], "edit_mode": cfg["mode"]},
+                          note, hook_note)
+    plan.save(folder, the_plan)
+
+    # 2. EXECUTE: render each planned clip (one at a time), then check the finished video
+    done = []
+    for item in planned:
+        jobs.set_status(job_id, "exporting", progress=f"Clip {item['id']} of {len(planned)}")
+        done.append(_render_planned(job_id, folder, item, cfg))
+
+    jobs.write_atomic(folder / "clips.json",
+                      json.dumps({"status": "done", "note": note, "clips": done}, ensure_ascii=False))
+    jobs.set_status(job_id, "done", language=transcript["language"], note=note)
+
+
+def _edit_config(s: dict) -> dict:
+    """How clips of a run are edited, from its settings. Auto Edit and AI + Manual use "Natural"
+    (what Auto Edit always did); Custom Style uses the style the user chose. A style only adds
+    choices; it is not another engine."""
     mode = s["edit_mode"] if s["edit_mode"] in ("auto", "assist", "custom") else "auto"
     chosen = styles.get(s["style_id"]) if mode == "custom" else None
     edit_style = chosen or styles.get(styles.DEFAULT_STYLE)
     level = edit_style["pauses"] if s["remove_pauses"] else "off"
     style = captionstyles.resolve(edit_style["caption_preset"] if chosen else s["caption_preset"],
                                   {"script": s["caption_script"]})
-    framing = edit_style["framing"] or s["framing"]
     music_on, music_volume = s["music"], s["music_volume"]
     if edit_style["music"] is not None:
         music_on, music_volume = edit_style["music"]["enabled"], edit_style["music"]["volume"]
-    wants_hook = s["suggest_hook"] and edit_style["hook"]["enabled"]
+    return {"mode": mode, "edit_style": edit_style, "level": level, "style": style,
+            "framing": edit_style["framing"] or s["framing"], "music_on": music_on, "music_volume": music_volume,
+            "wants_hook": s["suggest_hook"] and edit_style["hook"]["enabled"]}
 
-    # 1. PLAN: every decision that needs no rendering, written down and checked first
-    ctx = {"words": words, "silences": silences, "envelope": envelope, "media_end": media_end,
-           "style": style, "remove_pauses": level != "off", "pause_params": styles.pause_params(level) or {},
-           "assess": lambda cut: _text_quality(transcript, words, cut, envelope)}
-    planned = [plan.plan_clip(n, p, ctx) for n, p in enumerate(picks, start=1)]
-    hook_note = "ok"
-    if wants_hook and s["use_ai"] and note == "ok":              # the model answered before: ask it for hooks
-        with jobs.timed(job_id, "suggest_hooks", clips=len(planned)):
-            hook_note = plan.suggest_hooks(planned, segments)
-    the_plan = plan.build(job_id, planned, {**s, "style_id": edit_style["id"], "edit_mode": mode}, note, hook_note)
-    plan.save(folder, the_plan)
 
-    # 2. EXECUTE: render each planned clip (one at a time), then check the finished video
-    done = []
-    for item in planned:
-        n, p, cut = item["id"], item["pick"], item["cut"]
-        jobs.set_status(job_id, "exporting", progress=f"Clip {n} of {len(planned)}")
-        entry = {"id": n, **p, "duration": round(p["end"] - p["start"], 1), "music": None,
-                 "framing": {}, "framing_choice": framing, "cut": cut,
-                 "effects": dict(edit_style["effects"]), "fades": dict(edit_style["fades"]),
-                 "edit": {"mode": mode, "style_id": edit_style["id"], "style_name": edit_style["name"], "pauses": level},
-                 "text_quality": item["text_quality"], "text": item["text"]}
-        if item["segments"]:                 # long pauses were shortened: remember which parts are kept
-            entry["segments"] = [{"start": a, "end": b} for a, b in item["segments"]]
-            entry["duration"] = round(sum(b - a for a, b in item["segments"]), 1)
-            entry["transition"] = manifest.new_clip_transition(entry["segments"])
-        if item["text"]["mode"] == "captions":
-            entry["captions"] = {"style": style.as_dict(), "words": item["cap_words"]}
-            plan.attach_hook(entry["text"], item["hook"], edit_style["hook"]["seconds"], edit_style["hook"]["preset"])
-        else:
-            textmode.withhold(entry)
-        track = music.pick_track(entry.get("mood", "other"), f"{job_id}-{n}") if music_on else None
-        if track:  # a track that fits the clip's mood
-            entry["music"] = _music_info(track, music_volume)
-        # the clip is made from its manifest, exactly like every later edit (render.py)
-        m = manifest.validate(manifest.from_clip(entry))
-        with jobs.timed(job_id, "render", clip=n, stages="create"):
-            result = render.create(folder, n, m)
-        _sync_clip(entry, m, m, result)
-        manifest.save(folder, n, m, reason="created")
-        manifest.save_baseline(folder, n, m, edit=entry["edit"])     # CocoGenie's own version, to go back to
-        entry["checks"] = checks.safe_check(folder, n, m)
-        done.append(entry)
+def _plan_context(folder, transcript: dict, cfg: dict) -> dict:
+    """What plan.plan_clip needs to know about the whole video."""
+    words = [w for seg in transcript["segments"] for w in seg["words"]]
+    silences, envelope, media_end = _pauses(folder)
+    return {"words": words, "silences": silences, "envelope": envelope, "media_end": media_end,
+            "style": cfg["style"], "remove_pauses": cfg["level"] != "off",
+            "pause_params": styles.pause_params(cfg["level"]) or {},
+            "assess": lambda cut: _text_quality(transcript, words, cut, envelope)}
 
-    jobs.write_atomic(folder / "clips.json",
-                      json.dumps({"status": "done", "note": note, "clips": done}, ensure_ascii=False))
-    jobs.set_status(job_id, "done", language=transcript["language"], note=note)
+
+def _render_planned(job_id: str, folder, item: dict, cfg: dict) -> dict:
+    """Render one planned clip from its manifest and return its clips.json entry."""
+    n, p, cut, edit_style = item["id"], item["pick"], item["cut"], cfg["edit_style"]
+    entry = {"id": n, **p, "duration": round(p["end"] - p["start"], 1), "music": None,
+             "framing": {}, "framing_choice": cfg["framing"], "cut": cut,
+             "effects": dict(edit_style["effects"]), "fades": dict(edit_style["fades"]),
+             "edit": {"mode": "manual" if p.get("manual") else cfg["mode"], "style_id": edit_style["id"],
+                      "style_name": edit_style["name"], "pauses": cfg["level"]},
+             "text_quality": item["text_quality"], "text": item["text"]}
+    if item["segments"]:                 # long pauses were shortened: remember which parts are kept
+        entry["segments"] = [{"start": a, "end": b} for a, b in item["segments"]]
+        entry["duration"] = round(sum(b - a for a, b in item["segments"]), 1)
+        entry["transition"] = manifest.new_clip_transition(entry["segments"])
+    if item["text"]["mode"] == "captions":
+        entry["captions"] = {"style": cfg["style"].as_dict(), "words": item["cap_words"]}
+        plan.attach_hook(entry["text"], item["hook"], edit_style["hook"]["seconds"], edit_style["hook"]["preset"])
+    else:
+        textmode.withhold(entry)
+        if p.get("manual"):     # the user's own name and our fixed reason are not from the transcript
+            entry["title"], entry["reason"] = p["title"], p["reason"]
+    track = music.pick_track(entry.get("mood", "other"), f"{job_id}-{n}") if cfg["music_on"] else None
+    if track:  # a track that fits the clip's mood
+        entry["music"] = _music_info(track, cfg["music_volume"])
+    # the clip is made from its manifest, exactly like every later edit (render.py)
+    m = manifest.validate(manifest.from_clip(entry))
+    with jobs.timed(job_id, "render", clip=n, stages="create"):
+        result = render.create(folder, n, m)
+    _sync_clip(entry, m, m, result)
+    manifest.save(folder, n, m, reason="created")
+    manifest.save_baseline(folder, n, m, edit=entry["edit"])     # CocoGenie's own version, to go back to
+    entry["checks"] = checks.safe_check(folder, n, m)
+    return entry
+
+
+MANUAL_MIN_SECONDS = 1.0
+MANUAL_MAX_SECONDS = 180.0      # Shorts can be up to 3 minutes
+
+
+def add_manual_clip(job_id: str, start: float, end: float, remove_pauses: bool = False,
+                    title: str | None = None) -> dict:
+    """Make ONE new clip from the part of the source video the user marked (start/end in seconds).
+
+    It is cut exactly where the user chose (no padding) and added after the project's clips; the
+    others are not touched. It gets the project's usual edit: 9:16 framing, captions (only when the
+    speech can be trusted), caption look, editing style and music. No AI chooses anything."""
+    if not heavy_job_lock.acquire(blocking=False):
+        raise Busy("CocoGenie is busy processing a video. Try again in a minute.")
+    try:
+        folder = jobs.job_dir(job_id)
+        transcript_file, clips_file = folder / "transcript.json", folder / "clips.json"
+        if not transcript_file.exists() or not (folder / "source.mp4").exists():
+            raise ValueError("This video has not been analysed yet, so a clip cannot be made from it.")
+        source_len = cuts.probe_duration(folder / "source.mp4")
+        start, end = round(max(0.0, float(start)), 2), round(min(float(end), source_len), 2)
+        if end - start < MANUAL_MIN_SECONDS:
+            raise ValueError(f"Choose a part at least {MANUAL_MIN_SECONDS:g} second long.")
+        if end - start > MANUAL_MAX_SECONDS:
+            raise ValueError(f"Choose a part of at most {MANUAL_MAX_SECONDS / 60:g} minutes (the Shorts limit).")
+
+        data = (json.loads(clips_file.read_text()) if clips_file.exists()
+                else {"status": "done", "note": "ok", "clips": []})
+        n = max((c["id"] for c in data["clips"]), default=0) + 1
+        for stale in folder.glob(f"clip_{n}[._]*"):            # leftovers of an older clip with this number
+            stale.unlink()
+
+        try:                                                   # the project's own edit choices, if it has any
+            options = json.loads((folder / "plan.json").read_text()).get("options", {})
+        except (OSError, ValueError):
+            options = {}
+        s = {**DEFAULTS, **{k: v for k, v in options.items() if k in DEFAULTS}, "remove_pauses": remove_pauses}
+        cfg = _edit_config(s)
+        transcript = json.loads(transcript_file.read_text())
+        ctx = _plan_context(folder, transcript, cfg)
+        words = ctx["words"]
+        last = next((w["word"].strip() for w in reversed(words) if w["end"] <= end + 0.05), "")
+        cut = {"cut_start": start, "cut_end": end, "start_snapped": False, "end_snapped": False,
+               "edge_db": [None, None], "clean_end": bool(last) and last[-1] in cuts.SENTENCE_END}
+        pick = {"start": start, "end": end, "title": (title or "").strip()[:80] or f"My clip {n}",
+                "reason": "You chose this part yourself.", "mood": "other", "score": None,
+                "manual": True, "cut": cut}
+        item = plan.plan_clip(n, pick, ctx)
+        item["pick"] = {k: v for k, v in pick.items() if k != "cut"}
+        with jobs.timed(job_id, "manual_clip", start=start, end=end):
+            entry = _render_planned(job_id, folder, item, cfg)
+        data["clips"].append(entry)
+        jobs.write_atomic(clips_file, json.dumps(data, ensure_ascii=False))
+        return entry
+    finally:
+        heavy_job_lock.release()
 
 
 def run_clips_only(job_id: str, settings: dict) -> None:

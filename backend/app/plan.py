@@ -24,8 +24,10 @@ PLAN_VERSION = 1
 
 def plan_clip(n: int, pick: dict, ctx: dict) -> dict:
     """Decide everything about clip `n` that does not need rendering.
-    ctx: words, silences, envelope, media_end, style, remove_pauses, assess(cut) -> text_quality."""
-    cut = cuts.refine(ctx["words"], ctx["silences"], pick["start"], pick["end"], ctx["media_end"], ctx["envelope"])
+    ctx: words, silences, envelope, media_end, style, remove_pauses, assess(cut) -> text_quality.
+    A pick that carries its own "cut" (a clip the user marked by hand) keeps it exactly: no padding."""
+    cut = pick.get("cut") or cuts.refine(ctx["words"], ctx["silences"], pick["start"], pick["end"],
+                                         ctx["media_end"], ctx["envelope"])
     text_quality = ctx["assess"](cut)
     text = textmode.initial_state(text_quality)
     cap_words = (hinglish.convert_words(words_in_clip(ctx["words"], cut["cut_start"], cut["cut_end"]),

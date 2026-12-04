@@ -84,7 +84,7 @@ def existing_project(work, job_id="abcdef0123", title="My podcast", text=None):
 def test_the_shortcuts_are_listed_and_only_real_ones_are_available():
     listing = tools.listing()
     assert [t["title"] for t in listing] == ["Get more views", "Channel audit", "Create thumbnail", "Write titles",
-                                             "Video ideas", "Make clips", "Find B-roll", "AI voiceover", "Compose video"]
+                                             "Video ideas", "Make clips", "Find B-roll", "AI voiceover"]
     assert {t["name"] for t in listing if t["available"]} == {"make_clips", "video_ideas", "create_thumbnail",
                                                                "write_copy"}
     assert all(t["reason"] for t in listing if not t["available"])             # every "Soon" says why
